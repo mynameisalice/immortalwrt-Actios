@@ -9,6 +9,13 @@
 # 取消注释一个源
 # sed -i 's/^#\(.*helloworld\)/\1/' feeds.conf.default
 
+# 锁定官方 feeds 版本，匹配锁定的 lkiuyu/immortalwrt 主源码，避免 libffi 迁至 core 仓库等不兼容问题
+sed -i 's|https://github.com/immortalwrt/packages.git$|https://github.com/immortalwrt/packages.git^81d81033e6a278663c6e0414f0ec07d37b1141bd|' feeds.conf.default
+sed -i 's|https://github.com/immortalwrt/luci.git$|https://github.com/immortalwrt/luci.git^96a255dbd96212b1c42cfbd0969425ab6528c8b2|' feeds.conf.default
+sed -i 's|https://github.com/openwrt/routing.git$|https://github.com/openwrt/routing.git^c7872431105f69894201dc522b7560e47d1e8ba9|' feeds.conf.default
+sed -i 's|https://github.com/openwrt/telephony.git$|https://github.com/openwrt/telephony.git^5d68d53c160a325ea9d03fce393e051573bcc736|' feeds.conf.default
+sed -i 's|https://github.com/openwrt/video.git$|https://github.com/openwrt/video.git^a951381b6c58b9b1eb087f09c9a20cff4ffe8063|' feeds.conf.default
+
 # 添加第三方 feed 源（small-package 包含 openclash/passwall/ssr-plus 等常用插件）
 echo 'src-git smpackage https://github.com/kenzok8/small-package' >> feeds.conf.default
 # 添加第三方源，iStore 应用商店，编译时包名输入 luci-app-store
