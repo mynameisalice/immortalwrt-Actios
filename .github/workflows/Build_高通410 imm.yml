@@ -60,6 +60,7 @@ env:
   UPLOAD_FIRMWARE: true
   UPLOAD_RELEASE: true
   TZ: Asia/Shanghai
+  CCACHE_MAXSIZE: 2G
 
 jobs:
   build:
@@ -142,6 +143,9 @@ jobs:
           echo "locked_hash=" >> $GITHUB_OUTPUT
           echo "upstream_lock.txt 不存在，使用最新 master"
         fi
+        OS_VER=$(lsb_release -rs 2>/dev/null || echo "ubuntu")
+        echo "os_ver=$OS_VER" >> $GITHUB_OUTPUT
+        echo "Runner OS 版本: $OS_VER"
 
     - name: Clone source code
       working-directory: /mnt
@@ -245,9 +249,26 @@ jobs:
     - name: Config defconfig
       id: config
       run: |
-       cd openwrt
-       make defconfig
-       
+        cd openwrt
+        # 启用 ccache 并将缓存目录固定在 /mnt/openwrt/.ccache，加速后续编译
+        sed -i '/^# CONFIG_DEVEL is not set$/d;/^CONFIG_DEVEL=/d;/^# CONFIG_CCACHE is not set$/d;/^CONFIG_CCACHE=/d;/^CONFIG_CCACHE_DIR=/d' .config
+        echo 'CONFIG_DEVEL=y' >> .config
+        echo 'CONFIG_CCACHE=y' >> .config
+        echo 'CONFIG_CCACHE_DIR="/mnt/openwrt/.ccache"' >> .config
+        make defconfig
+        grep -E '^CONFIG_(DEVEL|CCACHE|CCACHE_DIR)=' .config || true
+        echo "config_hash=$(sha256sum .config | cut -c1-12)" >> $GITHUB_OUTPUT
+
+    - name: Restore dl cache
+      id: cache-dl
+      uses: actions/cache/restore@v4
+      with:
+        path: /mnt/openwrt/dl
+        key: openwrt-dl-v1-${{ steps.lock.outputs.locked_hash || 'master' }}-${{ steps.config.outputs.config_hash }}
+        restore-keys: |
+          openwrt-dl-v1-${{ steps.lock.outputs.locked_hash || 'master' }}-
+          openwrt-dl-v1-
+
     - name: Download package
       id: package
       run: |
@@ -255,6 +276,14 @@ jobs:
         make download -j4 V=s
         find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
+
+    - name: Save dl cache
+      if: steps.cache-dl.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: /mnt/openwrt/dl
+        key: openwrt-dl-v1-${{ steps.lock.outputs.locked_hash || 'master' }}-${{ steps.config.outputs.config_hash }}
 
     - name: 查看 openwrt 目录
       run: ls -la openwrt/
@@ -273,6 +302,53 @@ jobs:
          ${{ github.workspace }}/openwrt/feeds.conf.default
        include-hidden-files: true
 
+    - name: Restore toolchain cache
+      id: cache-toolchain
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          /mnt/openwrt/staging_dir/host
+          /mnt/openwrt/staging_dir/toolchain-*
+        key: openwrt-toolchain-v1-${{ steps.lock.outputs.os_ver }}-${{ github.event.inputs.profile }}-${{ steps.lock.outputs.locked_hash || 'master' }}
+
+    - name: Restore ccache
+      id: cache-ccache
+      uses: actions/cache/restore@v4
+      with:
+        path: /mnt/openwrt/.ccache
+        key: openwrt-ccache-v1-${{ steps.lock.outputs.os_ver }}-${{ github.event.inputs.profile }}-${{ steps.lock.outputs.locked_hash || 'master' }}-${{ steps.config.outputs.config_hash }}
+        restore-keys: |
+          openwrt-ccache-v1-${{ steps.lock.outputs.os_ver }}-${{ github.event.inputs.profile }}-${{ steps.lock.outputs.locked_hash || 'master' }}-
+          openwrt-ccache-v1-${{ steps.lock.outputs.os_ver }}-${{ github.event.inputs.profile }}-
+
+    - name: Prepare tools & toolchain
+      id: prepare-toolchain
+      run: |
+        mkdir -p /mnt/openwrt/.ccache
+        cd openwrt
+        if [ "${{ steps.cache-toolchain.outputs.cache-hit }}" = "true" ] && [ -d staging_dir/host/stamp ] && ls staging_dir/toolchain-*/stamp/.toolchain_compile >/dev/null 2>&1; then
+          echo "✅ 命中工具链缓存，刷新 stamp 时间戳以跳过 tools/toolchain 重编"
+          mkdir -p build_dir/host/stamp build_dir/stamp
+          touch staging_dir/.prepared staging_dir/host/.prepared staging_dir/toolchain-*/info.mk
+          find staging_dir/host/stamp staging_dir/toolchain-*/stamp -type f -exec touch {} +
+          sleep 1
+          touch staging_dir/host/stamp/.tools_compile_* staging_dir/toolchain-*/stamp/.toolchain_compile
+        else
+          echo "🔧 未命中工具链缓存，开始编译 tools 与 toolchain（完成后将自动缓存）..."
+          make -j$(nproc) prepare || make -j1 V=s prepare
+        fi
+        staging_dir/host/bin/ccache -M "${CCACHE_MAXSIZE:-2G}" || true
+        staging_dir/host/bin/ccache -s || true
+
+    - name: Save toolchain cache
+      if: steps.cache-toolchain.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          /mnt/openwrt/staging_dir/host
+          /mnt/openwrt/staging_dir/toolchain-*
+        key: openwrt-toolchain-v1-${{ steps.lock.outputs.os_ver }}-${{ github.event.inputs.profile }}-${{ steps.lock.outputs.locked_hash || 'master' }}
 
     - name: Compile the firmware
       id: compile
@@ -280,10 +356,19 @@ jobs:
         cd openwrt
         echo -e "$(nproc) thread compile"
         make -j$(nproc) || make -j1 V=s
+        staging_dir/host/bin/ccache -s || true
         echo "status=success" >> $GITHUB_OUTPUT
         grep '^CONFIG_TARGET.*DEVICE.*=y' .config | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
         [ -s DEVICE_NAME ] && echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> $GITHUB_ENV
         echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
+
+    - name: Save ccache
+      if: (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure') && !cancelled() && steps.cache-ccache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: /mnt/openwrt/.ccache
+        key: openwrt-ccache-v1-${{ steps.lock.outputs.os_ver }}-${{ github.event.inputs.profile }}-${{ steps.lock.outputs.locked_hash || 'master' }}-${{ steps.config.outputs.config_hash }}
 
     - name: Get kernel version
       run: |
