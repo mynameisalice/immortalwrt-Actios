@@ -25,7 +25,16 @@
 + *
 + * Without this barrier the channel is freed while the poller still points into
 + * it, and poll_freewait() then walks a wait-queue head whose memory has been
-+ * recycled by the slab allocator.
++ * recycled by the slab allocator.  Observed on msm8916/HMU05 as
++ *
++ *   list_del corruption. prev->next should be <entry>, but was <freelist ptr>
++ *   WARNING: CPU: 1 PID: 4836 at lib/list_debug.c:62
++ *     __list_del_entry_valid_or_report
++ *     remove_wait_queue <- poll_freewait <- do_sys_poll <- __arm64_sys_ppoll
++ *
++ * followed by an AP reset.  The clobbered word is exactly
++ * &channel->fblockread_event.head.next, which for the kmalloc-192 object that
++ * holds struct qcom_smd_channel coincides with the SLUB freelist pointer.
 + *
 + * The wait is bounded so that a poller which somehow never wakes cannot hang
 + * the SSR teardown.
