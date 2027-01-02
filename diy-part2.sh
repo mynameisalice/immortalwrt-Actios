@@ -22,6 +22,14 @@ for cfg in target/linux/msm89xx/config-*; do
   echo 'CONFIG_IP_MULTIPLE_TABLES=y' >> "$cfg"
 done
 
+# 应用高通 410 (MSM8916) 内核稳定性补丁：
+# 819: 修复绑定 rpmsg_chrdev 到 DIAG 通道时 eptdev 空指针内核崩溃
+# 822: 修复基带 SSR 重启时 qcom_smd 轮询器释放竞争导致的系统重启
+# 850: 修复基带重启后 bam-dmux 报 Channel already open 导致 4G 数据面卡死
+if [ -d "$GITHUB_WORKSPACE/patches/msm89xx" ] && [ -d "target/linux/msm89xx/patches-6.12" ]; then
+  cp -fv "$GITHUB_WORKSPACE/patches/msm89xx/"*.patch target/linux/msm89xx/patches-6.12/
+fi
+
 
 # 临时添加的插件
 # git clone https://github.com/lkiuyu/luci-app-cpu-perf package/luci-app-cpu-perf
